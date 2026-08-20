@@ -244,7 +244,7 @@ class CardHobbyProvider(BaseProvider):
                 "bid_count": item.get("PriceCount"),
                 "open_price_cny": item.get("Price"),  # 1-RMB opening price (not the bid)
                 "seller": item.get("SellRealName"),
-                "by_way": item.get("ByWay"),  # 1=auction, 2=fixed price
+                "by_way": item.get("ByWay"),  # 2=auction (has bids), 1=fixed price / buy now
                 "code": item.get("Code"),
             },
         )

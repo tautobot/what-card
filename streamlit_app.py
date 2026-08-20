@@ -199,6 +199,11 @@ _GRID_CSS = """
   min-height: 1.9em;
 }
 .wc-meta { font-size: 0.72rem; opacity: 0.9; }
+/* The bid/buy-now amount, called out on its own line at 2x the meta size and colored
+   by status: green for active listings, red for sold. */
+.wc-amount { font-size: 1.44rem; font-weight: 700; line-height: 1.15; margin: 2px 0; }
+.wc-amount.active { color: #16a34a; }
+.wc-amount.sold { color: #dc2626; }
 .wc-link { font-size: 0.72rem; }
 .wc-link a { text-decoration: none; }
 </style>
@@ -210,21 +215,28 @@ def _card_html(listing: CardListing) -> str:
     price = _html.escape(listing.price_display())
     is_sold = listing.status == ListingStatus.SOLD
     badge = "🔴 Sold" if is_sold else "🟢 Active"
-    # These are auction cards: label the amount as the winning bid once sold, else the
-    # current bid.
-    bid_label = "Winning Bid" if is_sold else "Current Bid"
-    parts = [f'<div class="wc-meta">{badge} · {bid_label} <b>{price}</b>']
     raw = listing.raw if isinstance(listing.raw, dict) else {}
+    # cardhobby ByWay: 2 = auction (bid), 1 = fixed price / buy now. Label the amount
+    # accordingly: Current/Winning Bid for auctions, Price Buy Now for fixed-price.
+    is_auction = str(raw.get("by_way")) == "2"
+    if is_auction:
+        label = "Winning Bid" if is_sold else "Current Bid"
+    else:
+        label = "Price Buy Now"
+    # First line: status + what the amount represents (+ bid count / sold date).
+    info = [f'<div class="wc-meta">{badge} · {label}']
     try:
         n_bids = int(raw.get("bid_count"))
     except (TypeError, ValueError):
         n_bids = None
-    if n_bids:
-        parts.append(f' · {n_bids} bid{"s" if n_bids != 1 else ""}')
+    if is_auction and n_bids:  # bid count only makes sense for auctions
+        info.append(f' · {n_bids} bid{"s" if n_bids != 1 else ""}')
     if listing.sold_date:
-        parts.append(f" · {_html.escape(str(listing.sold_date))[:10]}")
-    parts.append("</div>")
-    meta = "".join(parts)
+        info.append(f" · {_html.escape(str(listing.sold_date))[:10]}")
+    info.append("</div>")
+    # The amount on its own line: 2x font, green (active) / red (sold).
+    amount_cls = "sold" if is_sold else "active"
+    meta = "".join(info) + f'<div class="wc-amount {amount_cls}">{price}</div>'
     img = ""
     if listing.image_url:
         img = f'<img src="{_html.escape(listing.image_url, quote=True)}" loading="lazy" alt="">'
