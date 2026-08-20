@@ -1,0 +1,42 @@
+<!--
+  Fixture: eBay SOLD/completed-search results page (trimmed).
+
+  Exercises the sold-date extraction path in EbayProvider._parse_item — the
+  "Sold  Mon D, YYYY" caption in both the modern .s-card__caption and the legacy
+  .s-item__caption / .s-item__title--tag containers. See ebay_active.html header for
+  why this is hand-built rather than a live capture.
+-->
+<html>
+<head><title>messi card | Sold Items | eBay</title></head>
+<body>
+<ul class="srp-results">
+
+  <!-- Modern sold listing with .s-card__caption -->
+  <li class="s-item">
+    <div class="s-card">
+      <a class="s-card__link" href="https://www.ebay.com/itm/3001">
+        <div class="s-card__image"><img data-src="https://i.ebayimg.com/images/g/ddd/s-l500.jpg"/></div>
+        <div class="s-card__title"><span>2004 Messi Rookie Auto BGS 9.5</span></div>
+      </a>
+      <span class="s-card__price">$5,400.00</span>
+      <div class="s-card__caption"><span class="POSITIVE">Sold  Aug 3, 2026</span></div>
+      <span class="s-card__location">from Spain</span>
+    </div>
+  </li>
+
+  <!-- Legacy sold listing with .s-item__caption -->
+  <li class="s-item">
+    <div class="s-item__wrapper">
+      <a class="s-item__link" href="https://www.ebay.com/itm/3002">
+        <div class="s-item__image"><img src="https://i.ebayimg.com/images/g/eee/s-l225.jpg"/></div>
+        <div class="s-item__title"><span role="heading">Messi Prizm World Cup /25</span></div>
+      </a>
+      <span class="s-item__price">$899.00</span>
+      <div class="s-item__caption"><span class="s-item__caption--signal POSITIVE">Sold  Jul 15, 2026</span></div>
+      <span class="s-item__location">from United States</span>
+    </div>
+  </li>
+
+</ul>
+</body>
+</html>

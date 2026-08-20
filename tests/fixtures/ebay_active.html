@@ -1,0 +1,65 @@
+<!--
+  Fixture: eBay active-search results page (trimmed).
+
+  Hand-built to exercise every branch of EbayProvider.parse_html, because eBay serves
+  a 403 block page to datacenter IPs (this repo's CI / dev host), so a live capture is
+  not reproducible here. The markup mirrors the two real layouts documented in the
+  provider (modern .s-card__* and legacy .s-item__*) plus eBay's empty first-row
+  template that the parser must skip. Selector/class names and the "Sold Mon D, YYYY"
+  caption format match eBay's current (2026) and legacy DOM per provider research.
+-->
+<html>
+<head><title>messi card for sale | eBay</title></head>
+<body>
+<ul class="srp-results">
+
+  <!-- Row 0: empty "Shop on eBay" template eBay injects first — must be skipped. -->
+  <li class="s-item s-item__pl-on-bottom">
+    <div class="s-item__wrapper">
+      <a class="s-item__link" href="https://www.ebay.com/itm/123">
+        <div class="s-item__title"><span role="heading">Shop on eBay</span></div>
+      </a>
+    </div>
+  </li>
+
+  <!-- Row 1: modern .s-card__* active listing -->
+  <li class="s-item">
+    <div class="s-card">
+      <a class="s-card__link" href="https://www.ebay.com/itm/2001">
+        <div class="s-card__image">
+          <img data-src="https://i.ebayimg.com/images/g/aaa/s-l500.jpg" src="spacer.gif"/>
+        </div>
+        <div class="s-card__title"><span>2023 Topps Chrome Lionel Messi #10 PSA 10</span></div>
+      </a>
+      <span class="s-card__price">$249.99</span>
+      <span class="s-card__location">from United States</span>
+    </div>
+  </li>
+
+  <!-- Row 2: legacy .s-item__* active listing with a price range -->
+  <li class="s-item">
+    <div class="s-item__wrapper">
+      <a class="s-item__link" href="https://www.ebay.com/itm/2002">
+        <div class="s-item__image"><img src="https://i.ebayimg.com/images/g/bbb/s-l225.jpg"/></div>
+        <div class="s-item__title"><span role="heading">Messi Rookie Auto /99 Sticker</span></div>
+      </a>
+      <span class="s-item__price">$1,200.00 to $1,500.00</span>
+      <span class="s-item__location">from Argentina</span>
+    </div>
+  </li>
+
+  <!-- Row 3: legacy listing with a British-pound price (currency detection) -->
+  <li class="s-item">
+    <div class="s-item__wrapper">
+      <a class="s-item__link" href="https://www.ebay.com/itm/2003">
+        <div class="s-item__image"><img src="https://i.ebayimg.com/images/g/ccc/s-l225.jpg"/></div>
+        <div class="s-item__title"><span role="heading">Panini Messi Prizm Silver</span></div>
+      </a>
+      <span class="s-item__price">£85.50</span>
+      <span class="s-item__location">from United Kingdom</span>
+    </div>
+  </li>
+
+</ul>
+</body>
+</html>

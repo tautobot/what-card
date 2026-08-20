@@ -216,3 +216,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# what-card local artifacts
+.playwright-mcp/
+app.log
+# verification screenshots (whatcard-results, live-*, table/mobile-view, …)
+*.png
+# local Claude Code tooling state (settings.local.json, agent-memory) — not versioned
+.claude/
