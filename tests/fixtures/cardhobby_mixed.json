@@ -1,0 +1,87 @@
+{
+ "msg": "",
+ "result": 1,
+ "data": {
+  "Total": 6,
+  "PagedMarketItemList": [
+   {
+    "ID": 111,
+    "Title": "2026 Panini World Cup Prizm Lionel Messi 世界杯 梅西 阿根廷 base",
+    "TitImg": "https://images.cardhobby.com/messi1.jpg",
+    "USD_Price": "3.50",
+    "Price": "24.00",
+    "Status": 1,
+    "LastOnTime": "2026-08-19 10:00:00",
+    "SellSource": "CN",
+    "SellRealName": "seller-a",
+    "ByWay": 2,
+    "Code": "A111"
+   },
+   {
+    "ID": 222,
+    "Title": "2023-24 Panini Prizm Zion Williamson 蔡恩 威廉姆森 鹈鹕 NBA 银折",
+    "TitImg": "https://images.cardhobby.com/zion.jpg",
+    "USD_Price": "5.00",
+    "Price": "35.00",
+    "Status": 1,
+    "LastOnTime": "2026-08-19 10:05:00",
+    "SellSource": "CN",
+    "SellRealName": "seller-b",
+    "ByWay": 2,
+    "Code": "A222"
+   },
+   {
+    "ID": 333,
+    "Title": "2025 KAKAWOW DISNEY 卡卡沃 迪士尼 Marvel 漫威 base 收藏凑套",
+    "TitImg": "https://images.cardhobby.com/marvel.jpg",
+    "USD_Price": "0.15",
+    "Price": "1.00",
+    "Status": 1,
+    "LastOnTime": "2026-08-19 10:06:00",
+    "SellSource": "CN",
+    "SellRealName": "seller-c",
+    "ByWay": 2,
+    "Code": "A333"
+   },
+   {
+    "ID": 444,
+    "Title": "2024 Topps Chrome 梅西 欧冠 折射 阿根廷 巴萨 (chinese-only name)",
+    "TitImg": "https://images.cardhobby.com/messi-cn.jpg",
+    "USD_Price": "8.00",
+    "Price": "56.00",
+    "Status": 1,
+    "LastOnTime": "2026-08-19 10:07:00",
+    "SellSource": "CN",
+    "SellRealName": "seller-d",
+    "ByWay": 1,
+    "Code": "A444"
+   },
+   {
+    "ID": 555,
+    "Title": "2022-23 Panini Donruss Anthony Davis 安东尼 戴维斯 湖人 NBA base",
+    "TitImg": "https://images.cardhobby.com/ad.jpg",
+    "USD_Price": "2.00",
+    "Price": "14.00",
+    "Status": 1,
+    "LastOnTime": "2026-08-19 10:08:00",
+    "SellSource": "CN",
+    "SellRealName": "seller-e",
+    "ByWay": 2,
+    "Code": "A555"
+   },
+   {
+    "ID": 666,
+    "Title": "2021-22 Topps Lionel Messi PSG /99 on-card auto 签字卡 梅西",
+    "TitImg": "https://images.cardhobby.com/messi-auto.jpg",
+    "USD_Price": "450.00",
+    "Price": "3150.00",
+    "Status": 1,
+    "LastOnTime": "2026-08-19 10:09:00",
+    "SellSource": "CN",
+    "SellRealName": "seller-f",
+    "ByWay": 1,
+    "Code": "A666"
+   }
+  ]
+ }
+}

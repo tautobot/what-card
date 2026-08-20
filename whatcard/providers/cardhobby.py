@@ -1,24 +1,27 @@
 """cardhobby.com provider.
 
 cardhobby.com is a Vue SPA whose search is served by a JSON gateway at
-``gatewayapi.cardhobby.com``. We hit that gateway directly (no HTML scraping) — it is
-far more stable than parsing a SPA's rendered DOM and it answers plain datacenter-IP
-requests without auth for the *active/on-sale* index.
+``gatewayapi.cardhobby.com``. We hit that gateway directly (no HTML scraping) — far more
+stable than parsing a SPA's rendered DOM.
 
 Endpoints (decoded from the SPA bundle, verified live 2026-08):
 
-* ACTIVE / on-sale — ``POST /sale/api/SearchCommodity/SearchCommodity``
-  body ``{"keyword","pageIndex","pageSize"}`` → 200 JSON, no auth. WORKS.
-* SOLD — ``POST /search/api/SearchCommodity/SearchCommodity``
-  Same body shape, but the gateway rejects an unsigned request with
-  ``{"msg":"非法请求!","result":0}`` ("illegal request"): this index requires a
-  request signature the SPA/app attaches. We attempt it and **degrade gracefully** —
-  a rejected/blocked sold search logs a structured reason and returns ``[]`` rather
-  than crashing. See the README "Provider notes" section.
+* ACTIVE / on-sale — ``POST /sale/api/SearchCommodity/SearchCommodity``  (Status == 1)
+* SOLD / completed — ``POST /search/api/SearchCommodity/SearchCommodity`` (Status == -2)
 
-Response envelope: ``{"data": {...}, "msg": str, "result": int}``; ``result != 0``
-means success (the SPA checks ``if (0 != result)``). Listings live under
-``data.PagedMarketItemList`` — each item's fields are mapped in ``_parse_item``.
+**Both require a request signature** and the keyword must be passed as ``SearchKey`` in a
+specific param set. This was the fix for the "wrong-player / non-football noise" bug: the
+old code posted ``{"keyword": ...}`` unsigned, which the gateway *ignored* — returning its
+entire ~400k catalog regardless of the keyword. With the real signed ``SearchKey`` request
+(see :mod:`whatcard.providers._cardhobby_sign`), the server filters properly, e.g. "messi"
+→ a few hundred real Messi cards. A client-side relevance filter
+(:mod:`whatcard.providers._relevance`) runs on top as a safety net to drop any residual
+off-target titles (cardhobby titles are mixed Latin + Chinese).
+
+Response envelope: ``{"data": {...}, "msg": str, "result": int}``; ``result != 0`` means
+success (the SPA checks ``if (0 != result)``). Listings live under
+``data.PagedMarketItemList``; each item is mapped in ``_parse_item``. ``data.Total`` is the
+server's total match count (used to report "N of M" honestly in the UI).
 """
 
 from __future__ import annotations
@@ -31,13 +34,29 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from whatcard.enums import ListingStatus, Marketplace
 from whatcard.models import CardListing, CardQuery
+from whatcard.providers._cardhobby_sign import build_signed_params
+from whatcard.providers._relevance import filter_relevant
 from whatcard.providers.base import BaseProvider
 
 logger = structlog.get_logger()
 
 # Item detail deep-link. The SPA uses hash routing keyed on the item ID; this URL
-# lands a browser on the listing page.
-_DETAIL_URL_TMPL = "{base}/#/productDetail?id={item_id}"
+# lands a browser on the listing page (e.g. .../#/carddetails/116151597).
+_DETAIL_URL_TMPL = "{base}/#/carddetails/{item_id}"
+
+
+def _looks_like_freetext(player_name: str) -> bool:
+    """Distinguish a bare player pick from a free-text query.
+
+    A player chosen from the autocomplete dataset is a clean name — no digits, few
+    tokens. A free-text query carries a year/set/league (e.g. "2022 Topps UEFA Lionel
+    Messi") — digits or many tokens. For those we trust the server-side ``SearchKey``
+    match and SKIP the strict surname filter, which assumes the last token is the
+    player's surname and would wrongly drop results when the query ends in "…Topps".
+    """
+    if any(ch.isdigit() for ch in player_name):
+        return True
+    return len(player_name.split()) > 4
 
 
 class CardHobbyProvider(BaseProvider):
@@ -46,8 +65,8 @@ class CardHobbyProvider(BaseProvider):
     # Gateway host is independent of the SPA host and not a user tunable (it's an
     # implementation detail of cardhobby), so it lives here rather than in Settings.
     GATEWAY = "https://gatewayapi.cardhobby.com"
-    ACTIVE_PATH = "/sale/api/SearchCommodity/SearchCommodity"
-    SOLD_PATH = "/search/api/SearchCommodity/SearchCommodity"
+    ACTIVE_PATH = "/sale/api/SearchCommodity/SearchCommodity"     # Status == 1
+    SOLD_PATH = "/search/api/SearchCommodity/SearchCommodity"     # Status == -2
 
     def __init__(self, client: httpx.AsyncClient, settings: Any) -> None:
         self.client = client
@@ -65,13 +84,14 @@ class CardHobbyProvider(BaseProvider):
         }
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=4), reraise=True)
-    async def _post(self, path: str, body: dict) -> dict | None:
-        """POST to the gateway. Returns parsed JSON, or None on a non-200 / non-JSON
-        response (logged with a body snippet so an IP block or block-page is
-        diagnosable)."""
+    async def _post(self, path: str, body: dict, authorization: str) -> dict | None:
+        """POST a signed request to the gateway. Returns parsed JSON, or None on a
+        non-200 / non-JSON response (logged with a body snippet so an IP block or
+        block-page is diagnosable)."""
         url = f"{self.GATEWAY}{path}"
+        headers = {**self.headers, "Authorization": authorization}
         resp = await self.client.post(
-            url, json=body, headers=self.headers, timeout=self.settings.http_timeout
+            url, json=body, headers=headers, timeout=self.settings.http_timeout
         )
         if resp.status_code != 200:
             logger.warning(
@@ -95,59 +115,88 @@ class CardHobbyProvider(BaseProvider):
 
     async def search(self, query: CardQuery) -> list[CardListing]:
         results: list[CardListing] = []
-        # cardhobby has no autograph facet in the public search; fold the whole
-        # keyword (name + number + autograph term) into the free-text keyword.
+        # cardhobby has no autograph facet in the search; the SearchKey is the free-text
+        # keyword (name + number + autograph term). Relevance filtering, however, keys
+        # off the bare PLAYER NAME so number/autograph terms don't dilute the surname
+        # match.
         keyword = query.keyword()
-        page_size = min(self.settings.max_results_per_provider, 100)
-        if query.include_active:
+        player = query.player_name
+        # Strict surname relevance filtering only makes sense for a clean player name;
+        # for a free-text query it would misfire, so trust the server-side keyword match.
+        apply_relevance = not _looks_like_freetext(player)
+        cap = self.settings.max_results_per_provider
+        # Split the per-provider budget fairly across the requested indexes so, with
+        # both toggles on, sold listings aren't starved by active filling the cap first.
+        wanted = [
+            (self.ACTIVE_PATH, ListingStatus.ACTIVE, query.include_active),
+            (self.SOLD_PATH, ListingStatus.SOLD, query.include_sold),
+        ]
+        active_indexes = [(p, s) for p, s, on in wanted if on]
+        if not active_indexes:
+            return []
+        per_index = min(max(cap // len(active_indexes), 1), 100)
+        for path, status in active_indexes:
             results.extend(
                 await self._search_index(
-                    self.ACTIVE_PATH, keyword, page_size, ListingStatus.ACTIVE
+                    path, keyword, player, per_index, status, apply_relevance
                 )
             )
-        if query.include_sold:
-            results.extend(
-                await self._search_index(
-                    self.SOLD_PATH, keyword, page_size, ListingStatus.SOLD
-                )
-            )
-        return results[: self.settings.max_results_per_provider]
+        return results[:cap]
 
     async def _search_index(
-        self, path: str, keyword: str, page_size: int, status: str
+        self,
+        path: str,
+        keyword: str,
+        player: str,
+        page_size: int,
+        status: str,
+        apply_relevance: bool = True,
     ) -> list[CardListing]:
-        """Query one gateway index (active or sold) and normalize. Never raises.
-
-        The parse is inside the try/except too so this layer independently honours the
-        BaseProvider "never raises" contract rather than leaning on the orchestrator's
-        gather safety net.
-        """
+        """Query one gateway index (active or sold), normalize, and relevance-filter.
+        Never raises — honours the BaseProvider contract at this layer directly."""
         try:
-            data = await self._post(
-                path, {"keyword": keyword, "pageIndex": 1, "pageSize": page_size}
+            body, authorization = build_signed_params(
+                keyword, page_index=1, page_size=page_size
             )
-            return self.parse_response(data, status)
+            data = await self._post(path, body, authorization)
+            listings = self.parse_response(data, status)
         except Exception:
             logger.exception("cardhobby_fetch_error", path=path, keyword=keyword)
             return []
+        # Free-text query: trust the server's keyword match, skip the surname filter.
+        if not apply_relevance:
+            return listings
+        # Safety net: drop any listing whose title doesn't actually match the player,
+        # even though the server already keyword-filtered.
+        relevant = filter_relevant(listings, player)
+        if len(relevant) != len(listings):
+            logger.info(
+                "cardhobby_relevance_filtered",
+                status=status,
+                player=player,
+                parsed=len(listings),
+                kept=len(relevant),
+            )
+        return relevant
 
     def parse_response(self, data: dict | None, status: str) -> list[CardListing]:
         """Parse a gateway response envelope into normalized listings.
 
         Split out from the network call so it can be unit-tested against a saved
-        fixture. Handles the ``result == 0`` rejection (e.g. the signed-only sold
-        index returning "illegal request") by logging and returning ``[]``.
+        fixture. Handles the ``result == 0`` rejection (e.g. a bad/absent signature →
+        "非法请求!" / illegal-request) by logging and returning ``[]`` — a signing
+        regression must degrade gracefully, not crash.
         """
         if not data:
             return []
-        # Envelope: result != 0 == success. A 0 with a message is a soft rejection
-        # (e.g. the sold index's "非法请求!" / illegal-request signature gate).
+        # Envelope: result != 0 == success. A 0 with a message is a soft rejection —
+        # now this means the SIGNATURE was wrong/missing (the salt or param set drifted).
         if data.get("result", 0) == 0:
             logger.warning(
                 "cardhobby_rejected",
                 msg=data.get("msg"),
                 status=status,
-                hint="the sold index requires a request signature; returning no rows",
+                hint="signature rejected (salt/param-set may have changed); returning no rows",
             )
             return []
         payload = data.get("data") or {}
@@ -169,12 +218,15 @@ class CardHobbyProvider(BaseProvider):
         title = (item.get("Title") or "").strip()
         if not item_id or not title:
             return None
-        # Prefer USD (pre-converted by the gateway) so cross-marketplace comparison in
-        # the UI is apples-to-apples; keep RMB in raw for reference.
-        price = _to_float(item.get("USD_Price"))
+        # These are AUCTION cards. The bid amount lives in LowestPrice / USD_LowestPrice
+        # (the current bid while active, the winning bid once sold), NOT in Price /
+        # USD_Price — those are just the fixed 1-RMB opening price, which made every card
+        # show the same ~$0.15/$0.14. PriceCount is the number of bids. Prefer the USD
+        # figure (pre-converted by the gateway) for apples-to-apples comparison.
+        price = _to_float(item.get("USD_LowestPrice"))
         currency = "USD"
         if price is None:
-            price = _to_float(item.get("Price"))
+            price = _to_float(item.get("LowestPrice"))
             currency = "CNY"
         return CardListing(
             source=self.source_name,
@@ -188,7 +240,9 @@ class CardHobbyProvider(BaseProvider):
             location=item.get("SellSource") or None,
             raw={
                 "id": item_id,
-                "price_cny": item.get("Price"),
+                "bid_cny": item.get("LowestPrice"),
+                "bid_count": item.get("PriceCount"),
+                "open_price_cny": item.get("Price"),  # 1-RMB opening price (not the bid)
                 "seller": item.get("SellRealName"),
                 "by_way": item.get("ByWay"),  # 1=auction, 2=fixed price
                 "code": item.get("Code"),

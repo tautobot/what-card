@@ -3,12 +3,15 @@
 Single-page app: a search form (player-name autocomplete + optional card number +
 optional autograph type + recent-sold / in-stock toggles) that fans out to the eBay
 and cardhobby providers via ``whatcard.search`` and renders the normalized listings
-grouped/filterable by source.
+grouped into Active / Sold tabs (each with a sensible default sort) and filterable by source.
 
 Mirrors ls-1x's app conventions: ``st.set_page_config`` is the first Streamlit call,
 dark theme is set in ``pyproject.toml`` ``[theme]``, and this file is kept byte-for-byte
 identical to ``streamlit_app.py`` (the Streamlit Community Cloud entry point).
 """
+
+import html as _html
+from datetime import datetime
 
 import pandas as pd
 import streamlit as st
@@ -45,21 +48,32 @@ def get_index() -> PlayerIndex:
     return PlayerIndex(load_player_names())
 
 
-def suggest_players(search_term: str) -> list[str]:
-    """Autocomplete callback for st_searchbox — top-N matches for the typed prefix.
+def suggest_players(search_term: str) -> list:
+    """Autocomplete callback for st_searchbox.
 
-    Never renders the whole list; caps at ``settings.autocomplete_limit`` suggestions.
+    Returns dataset matches for the typed prefix (capped at
+    ``settings.autocomplete_limit``, never the whole list) PLUS the raw typed text as an
+    always-available first option — so the user can search FREE TEXT (player + set +
+    league + year, e.g. "2022 Topps UEFA Lionel Messi") instead of being forced to pick a
+    dataset name. Options are ``(label, value)`` pairs; st_searchbox returns the value.
     """
-    if not search_term:
+    term = (search_term or "").strip()
+    if not term:
         return []
-    return get_index().search(search_term, limit=settings.autocomplete_limit)
+    matches = get_index().search(term, limit=settings.autocomplete_limit)
+    options = [(m, m) for m in matches]
+    # Offer the exact typed text first, unless it's already an exact dataset match.
+    if term.lower() not in [m.lower() for m in matches]:
+        options.insert(0, (f"🔍 Search “{term}”", term))
+    return options
 
 
 # ── Header ───────────────────────────────────────────────────────────────────
 st.title("🃏 what-card")
 st.caption(
     "Search football (soccer) trading cards across eBay and cardhobby. "
-    "Type a player name for suggestions, add optional filters, and search."
+    "Pick a player from the suggestions, or type free text like "
+    "“2022 Topps UEFA Lionel Messi”, add optional filters, and search."
 )
 
 index = get_index()
@@ -79,17 +93,20 @@ else:
 st.subheader("Search")
 
 if _HAS_SEARCHBOX and len(index) > 0:
+    # default_use_searchterm=True → if the user types free text and doesn't pick a
+    # suggestion, the typed text itself is used as the value (free-text search).
     selected_player = st_searchbox(
         suggest_players,
-        placeholder="Start typing a player name… e.g. Messi",
-        label="Player name",
+        placeholder="Player name, or free text e.g. 2022 Topps UEFA Lionel Messi",
+        label="Player name or free-text search",
         key="player_searchbox",
         rerun_on_update=True,
+        default_use_searchterm=True,
     )
 else:
     selected_player = st.text_input(
-        "Player name",
-        placeholder="e.g. Lionel Messi",
+        "Player name or free-text search",
+        placeholder="e.g. 2022 Topps UEFA Lionel Messi",
         key="player_text",
     )
 
@@ -139,29 +156,166 @@ def _status_badge(status: str) -> str:
     return "🔴 Sold" if status == ListingStatus.SOLD else "🟢 Active"
 
 
+# Compact, responsive card grid. Rendered as a real CSS grid (not st.columns) so the
+# column count reflows fluidly with viewport width: auto-fill + minmax packs ~8 cards
+# across a wide desktop and drops to 1–2 on mobile with no horizontal page scroll.
+# Titles/URLs are HTML-escaped (they carry quotes, CJK, and &) so the markup can't break.
+_GRID_CSS = """
+<style>
+.wc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  /* Cap at 8 columns even on ultra-wide screens: 8*140 + 7*8 gaps = 1176px. Combined
+     with the 140px min this lands exactly 8 across at full width and reflows down. */
+  max-width: 1176px;
+}
+.wc-card {
+  border: 1px solid rgba(128,128,128,0.35);
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+  background: rgba(128,128,128,0.06);
+}
+.wc-card img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  border-radius: 4px;
+  display: block;
+}
+.wc-title {
+  font-size: 0.72rem;
+  line-height: 1.15;
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 1.9em;
+}
+.wc-meta { font-size: 0.72rem; opacity: 0.9; }
+.wc-link { font-size: 0.72rem; }
+.wc-link a { text-decoration: none; }
+</style>
+"""
+
+
+def _card_html(listing: CardListing) -> str:
+    title = _html.escape(listing.title or "")
+    price = _html.escape(listing.price_display())
+    is_sold = listing.status == ListingStatus.SOLD
+    badge = "🔴 Sold" if is_sold else "🟢 Active"
+    # These are auction cards: label the amount as the winning bid once sold, else the
+    # current bid.
+    bid_label = "Winning Bid" if is_sold else "Current Bid"
+    parts = [f'<div class="wc-meta">{badge} · {bid_label} <b>{price}</b>']
+    raw = listing.raw if isinstance(listing.raw, dict) else {}
+    try:
+        n_bids = int(raw.get("bid_count"))
+    except (TypeError, ValueError):
+        n_bids = None
+    if n_bids:
+        parts.append(f' · {n_bids} bid{"s" if n_bids != 1 else ""}')
+    if listing.sold_date:
+        parts.append(f" · {_html.escape(str(listing.sold_date))[:10]}")
+    parts.append("</div>")
+    meta = "".join(parts)
+    img = ""
+    if listing.image_url:
+        img = f'<img src="{_html.escape(listing.image_url, quote=True)}" loading="lazy" alt="">'
+    link = ""
+    if listing.url:
+        url = _html.escape(listing.url, quote=True)
+        src = _html.escape(listing.source)
+        link = f'<div class="wc-link"><a href="{url}" target="_blank" rel="noopener">View on {src} ↗</a></div>'
+    return (
+        '<div class="wc-card">'
+        f"{img}"
+        f'<div class="wc-title" title="{title}">{title}</div>'
+        f"{meta}"
+        f"{link}"
+        "</div>"
+    )
+
+
 def render_listings(listings: list[CardListing]) -> None:
-    """Render a set of listings as a responsive grid of cards with thumbnails."""
+    """Render listings as a compact, responsive CSS-grid of cards (up to ~8/row)."""
     if not listings:
         st.info("No listings in this group.")
         return
-    cols_per_row = 3
-    for i in range(0, len(listings), cols_per_row):
-        row = listings[i : i + cols_per_row]
-        cols = st.columns(cols_per_row)
-        for col, listing in zip(cols, row):
-            with col:
-                with st.container(border=True):
-                    if listing.image_url:
-                        st.image(listing.image_url, use_container_width=True)
-                    st.markdown(f"**{listing.title[:110]}**")
-                    meta = f"{_status_badge(listing.status)} · **{listing.price_display()}**"
-                    if listing.sold_date:
-                        meta += f" · sold {listing.sold_date}"
-                    st.caption(meta)
-                    if listing.location:
-                        st.caption(f"📍 {listing.location}")
-                    if listing.url:
-                        st.markdown(f"[View on {listing.source} ↗]({listing.url})")
+    cards = "".join(_card_html(l) for l in listings)
+    st.markdown(_GRID_CSS + f'<div class="wc-grid">{cards}</div>', unsafe_allow_html=True)
+
+
+# Sold-date strings arrive in several shapes across marketplaces (cardhobby ISO
+# "2025-08-17 19:01:00"; eBay "Sep 5, 2024"), so parse best-effort into a real datetime
+# to sort the Sold tab by genuine recency. Missing/unparseable dates sort oldest.
+_SOLD_DATE_FORMATS = (
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d",
+    "%b %d, %Y",
+    "%d %b %Y",
+    "%m/%d/%Y",
+)
+
+
+def _sold_sort_key(listing: CardListing) -> datetime:
+    raw = listing.sold_date
+    if not raw:
+        return datetime.min
+    s = str(raw).strip()
+    if s.lower().startswith("sold "):  # eBay prefixes "Sold "
+        s = s[5:].strip()
+    for cand in (s, s[:19], s[:10]):
+        for fmt in _SOLD_DATE_FORMATS:
+            try:
+                return datetime.strptime(cand, fmt)
+            except ValueError:
+                continue
+    return datetime.min
+
+
+def _render_table(listings: list[CardListing]) -> None:
+    df = pd.DataFrame(
+        [
+            {
+                "source": l.source,
+                "status": l.status,
+                "title": l.title,
+                "price": l.price,
+                "currency": l.currency,
+                "sold_date": l.sold_date,
+                "location": l.location,
+                "url": l.url,
+            }
+            for l in listings
+        ]
+    )
+    st.dataframe(
+        df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "url": st.column_config.LinkColumn("url", display_text="open"),
+            "price": st.column_config.NumberColumn("price", format="%.2f"),
+        },
+    )
+
+
+def _render_group(listings: list[CardListing], view: str) -> None:
+    if not listings:
+        st.info("No cards in this group.")
+        return
+    if view == "Table":
+        _render_table(listings)
+    else:
+        render_listings(listings)
 
 
 def render_results(result: SearchResult, query: CardQuery) -> None:
@@ -209,48 +363,34 @@ def render_results(result: SearchResult, query: CardQuery) -> None:
 
     filtered = [l for l in result.listings if l.source in chosen_sources]
 
-    if view == "Table":
-        df = pd.DataFrame(
-            [
-                {
-                    "source": l.source,
-                    "status": l.status,
-                    "title": l.title,
-                    "price": l.price,
-                    "currency": l.currency,
-                    "sold_date": l.sold_date,
-                    "location": l.location,
-                    "url": l.url,
-                }
-                for l in filtered
-            ]
-        )
-        st.dataframe(
-            df,
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "url": st.column_config.LinkColumn("url", display_text="open"),
-                "price": st.column_config.NumberColumn("price", format="%.2f"),
-            },
-        )
+    # Primary grouping is by STATUS: separate Active / Sold tabs, each with its own
+    # default sort — Active by lowest price, Sold by most recent sold date.
+    active = [l for l in filtered if l.status != ListingStatus.SOLD]
+    sold = [l for l in filtered if l.status == ListingStatus.SOLD]
+    active.sort(key=lambda l: (l.price is None, l.price if l.price is not None else 0.0))
+    sold.sort(key=_sold_sort_key, reverse=True)
+
+    groups = []
+    if active:
+        groups.append(("🟢 Active", active, "Sorted by lowest price."))
+    if sold:
+        groups.append(("🔴 Sold", sold, "Sorted by most recent sold date."))
+    if not groups:
+        st.info("No cards match the selected sources.")
         return
 
-    # Grid view, grouped by source in tabs.
-    tabs = st.tabs([f"{s} ({sum(1 for l in filtered if l.source == s)})" for s in chosen_sources] or ["Results"])
-    for tab, source in zip(tabs, chosen_sources):
+    tabs = st.tabs([f"{name} ({len(items)})" for name, items, _ in groups])
+    for tab, (name, items, sort_note) in zip(tabs, groups):
         with tab:
-            group = [l for l in filtered if l.source == source]
-            # Within a source, show active first then sold.
-            group.sort(key=lambda l: (l.status == ListingStatus.SOLD,))
-            render_listings(group)
+            st.caption(sort_note)
+            _render_group(items, view)
 
 
 # ── Run search on submit ─────────────────────────────────────────────────────
 if submitted:
     player_name = (selected_player or "").strip()
     if not player_name:
-        st.error("Please enter a player name before searching.")
+        st.error("Please enter a player name or search text before searching.")
     elif not (include_active or include_sold):
         st.error("Enable at least one of **In-stock / active** or **Recent sold**.")
     else:
