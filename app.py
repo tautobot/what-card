@@ -11,7 +11,9 @@ identical to ``streamlit_app.py`` (the Streamlit Community Cloud entry point).
 """
 
 import html as _html
+import re
 from datetime import datetime
+from urllib.parse import quote
 
 import pandas as pd
 import streamlit as st
@@ -46,6 +48,89 @@ except Exception:  # pragma: no cover - defensive import guard
 def get_index() -> PlayerIndex:
     """Load the ~88k-name player dataset once per server process (survives reruns)."""
     return PlayerIndex(load_player_names())
+
+
+@st.cache_data(show_spinner=False, ttl=300)
+def _search_cached(player_name, number, autograph, include_active, include_sold):
+    """Run a search, cached by its parameters (5-min TTL).
+
+    Caching means the many reruns Streamlit triggers (changing the source filter, the
+    grid/table view, drilling into a card and back) reuse results instead of re-hitting
+    the marketplaces every time.
+    """
+    query = CardQuery(
+        player_name=player_name,
+        number=number,
+        autograph=autograph,
+        include_active=include_active,
+        include_sold=include_sold,
+    )
+    return run_search(query)
+
+
+_TAGS_CSS = """
+<style>
+.wc-tags { display:flex; flex-wrap:wrap; gap:6px; margin:2px 0 10px; align-items:center; }
+.wc-tags-lbl { font-size:0.78rem; opacity:0.65; margin-right:2px; }
+.wc-tag { display:inline-block; max-width:240px; overflow:hidden; text-overflow:ellipsis;
+          white-space:nowrap; vertical-align:bottom; font-size:0.78rem; line-height:1.5;
+          padding:1px 10px; border-radius:999px; text-decoration:none; color:inherit;
+          border:1px solid rgba(128,128,128,0.4); background:rgba(128,128,128,0.08); }
+.wc-tag:hover { background:rgba(128,128,128,0.20); }
+.wc-tag-clear { opacity:0.6; }
+</style>
+"""
+
+
+# Recent searches are persisted in the URL (?r=a|b|c), NOT session_state: clicking a
+# card/chip is an <a> navigation that fully reloads the page and wipes session_state,
+# but query params survive. Links carry ?r= forward so history accumulates across clicks.
+_RECENTS_MAX = 8
+
+# Set each run to the "&r=..." fragment that card links append (so a card click keeps the
+# recents list). Read by _card_html at render time; empty until a search resolves.
+_LINK_R = ""
+
+
+def _short_term(term: str) -> str:
+    """Normalize a search term for the Recent list: strip, de-pipe, clip long titles."""
+    term = re.sub(r"\s+", " ", (term or "").replace("|", " ")).strip()
+    if len(term) <= 60:
+        return term
+    return term[:60].rsplit(" ", 1)[0] or term[:60]
+
+
+def _get_recents() -> list:
+    """Recent search terms from ?r= (most-recent-first, deduped, capped)."""
+    out: list = []
+    for s in (st.query_params.get("r") or "").split("|"):
+        s = s.strip()
+        if s and s.lower() not in [x.lower() for x in out]:
+            out.append(s)
+    return out[:_RECENTS_MAX]
+
+
+def _encode_r(terms: list) -> str:
+    """Build the ``r=…`` query fragment for the given recent terms."""
+    return "r=" + quote("|".join(terms[:_RECENTS_MAX]), safe="")
+
+
+def _render_recent_tags(recents: list) -> None:
+    """Prior searches as clickable chips below the search box; a chip re-runs via ?q=."""
+    if not recents:
+        return
+    rq = _encode_r(recents)  # each chip carries the recents list forward
+    chips = "".join(
+        f'<a class="wc-tag" href="?q={quote(t, safe="")}&{rq}" target="_self" '
+        f'title="{_html.escape(t)}">{_html.escape(t)}</a>'
+        for t in recents
+    )
+    clear = '<a class="wc-tag wc-tag-clear" href="?" target="_self" title="Clear recent searches">✕ clear</a>'
+    st.markdown(
+        _TAGS_CSS
+        + f'<div class="wc-tags"><span class="wc-tags-lbl">Recent:</span>{chips}{clear}</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def suggest_players(search_term: str) -> list:
@@ -109,6 +194,10 @@ else:
         placeholder="e.g. 2022 Topps UEFA Lionel Messi",
         key="player_text",
     )
+
+# Recent searches as quick-click chips, right below the search box (from ?r=; the ✕ chip
+# clears them by dropping all query params). The list grows as searches run (see bottom).
+_render_recent_tags(_get_recents())
 
 with st.form("card_search_form"):
     col_num, col_auto = st.columns(2)
@@ -198,6 +287,10 @@ _GRID_CSS = """
   overflow: hidden;
   min-height: 1.9em;
 }
+/* Image + title are a link that drills into "all listings like this card". */
+.wc-drill { display: block; text-decoration: none; color: inherit; cursor: pointer; }
+.wc-drill:hover .wc-title { text-decoration: underline; }
+.wc-drill:hover img { opacity: 0.9; }
 .wc-meta { font-size: 0.72rem; opacity: 0.9; }
 /* The bid/buy-now amount, called out on its own line at 2x the meta size and colored
    by status: green for active listings, red for sold. */
@@ -208,6 +301,26 @@ _GRID_CSS = """
 .wc-link a { text-decoration: none; }
 </style>
 """
+
+
+# Vendor / auction tags in cardhobby titles (【…】, (…), （…）, […]) are noise for a
+# keyword search, so strip them when a card is used as a drill-down query.
+_BRACKET_NOISE = re.compile(r"[【\[（(][^】\]）)]*[】\]）)]")
+
+
+def _drill_query(title: str) -> str:
+    """The keyword a card drills into.
+
+    Cardhobby titles are ``<year> <brand> <set> <player-latin> <CJK translation +
+    edition/serial + fluff>``. The leading Latin/number run is the canonical product name
+    (e.g. "2026 DAKA FC Barcelona Lionel Messi"); the CJK tail carries the edition/serial
+    (编号25-B, #123, /99…) that would narrow a re-search down to the single clicked card.
+    Prefer that head when it's substantial; otherwise fall back to the de-bracketed title.
+    """
+    t = re.sub(r"\s+", " ", _BRACKET_NOISE.sub(" ", title or "")).strip()
+    m = re.match(r"[A-Za-z0-9][A-Za-z0-9\s.'&/-]*", t)
+    head = re.sub(r"\s+", " ", m.group(0)).strip() if m else ""
+    return head if len(head.split()) >= 3 else t
 
 
 def _card_html(listing: CardListing) -> str:
@@ -245,10 +358,17 @@ def _card_html(listing: CardListing) -> str:
         url = _html.escape(listing.url, quote=True)
         src = _html.escape(listing.source)
         link = f'<div class="wc-link"><a href="{url}" target="_blank" rel="noopener">View on {src} ↗</a></div>'
+    # Clicking the image/title drills into a fresh search for this card (via ?q=), keeping
+    # the recents list (_LINK_R) so history accumulates across the page reload.
+    drill = quote(_drill_query(listing.title), safe="")
+    href = f"?q={drill}" + (f"&{_LINK_R}" if _LINK_R else "")
     return (
         '<div class="wc-card">'
+        f'<a class="wc-drill" href="{href}" target="_self" '
+        'title="See all listings like this card">'
         f"{img}"
-        f'<div class="wc-title" title="{title}">{title}</div>'
+        f'<div class="wc-title">{title}</div>'
+        "</a>"
         f"{meta}"
         f"{link}"
         "</div>"
@@ -398,27 +518,83 @@ def render_results(result: SearchResult, query: CardQuery) -> None:
             _render_group(items, view)
 
 
-# ── Run search on submit ─────────────────────────────────────────────────────
-if submitted:
-    player_name = (selected_player or "").strip()
-    if not player_name:
+def _run_and_render(name, number, autograph, inc_active, inc_sold, *, quick: bool) -> None:
+    """Build + run a search and render it. ``quick`` (a card/tag click via ?q=) shows a
+    context banner; use the Recent chips above to jump back to an earlier search."""
+    if not name:
         st.error("Please enter a player name or search text before searching.")
-    elif not (include_active or include_sold):
+        return
+    if not (inc_active or inc_sold):
         st.error("Enable at least one of **In-stock / active** or **Recent sold**.")
-    else:
-        try:
-            query = CardQuery(
-                player_name=player_name,
-                number=number,
-                autograph=_AUTOGRAPH_MAP[autograph_label],
-                include_active=include_active,
-                include_sold=include_sold,
-            )
-        except ValueError as exc:
-            st.error(f"Invalid search: {exc}")
-        else:
-            with st.spinner(f"Searching eBay + cardhobby for “{player_name}”…"):
-                result = run_search(query)
-            render_results(result, query)
+        return
+    try:
+        query = CardQuery(
+            player_name=name,
+            number=number,
+            autograph=autograph,
+            include_active=inc_active,
+            include_sold=inc_sold,
+        )
+    except ValueError as exc:
+        st.error(f"Invalid search: {exc}")
+        return
+    if quick:
+        st.markdown(
+            f"🔎 Quick search — **{_html.escape(query.player_name)}** "
+            "&nbsp;·&nbsp; <span style='opacity:0.6'>use Recent above to jump back</span>",
+            unsafe_allow_html=True,
+        )
+    with st.spinner(f"Searching eBay + cardhobby for “{query.player_name}”…"):
+        result = _search_cached(
+            query.player_name, query.number, query.autograph,
+            query.include_active, query.include_sold,
+        )
+    render_results(result, query)
+
+
+# ── Resolve the active search ────────────────────────────────────────────────
+# Priority: a clicked card/chip (?q=) wins; else the last form search (session_state,
+# so filter/view reruns keep it — note it's lost on the full reload an <a> click causes,
+# which is fine: after a card click you're browsing via quick-searches + Recent chips).
+drill_q = (st.query_params.get("q") or "").strip()
+
+if submitted and (selected_player or "").strip():
+    st.session_state["form_search"] = {
+        "name": selected_player.strip(),
+        "number": number,
+        "autograph": _AUTOGRAPH_MAP[autograph_label],
+        "active": include_active,
+        "sold": include_sold,
+    }
+    if "q" in st.query_params:  # a fresh form search supersedes any drill-down
+        del st.query_params["q"]
+    drill_q = ""
+
+_active_term = None
+if drill_q:
+    _active_term = drill_q
+elif st.session_state.get("form_search"):
+    _active_term = st.session_state["form_search"]["name"]
+
+# Record the active term in the URL recents (so it survives reloads + card clicks) and
+# expose the forward "&r=" fragment card links use. Only write when it changed (writing
+# query_params is a no-op reload guard — avoids any chance of a rerun loop).
+if _active_term:
+    _new_recents = []
+    for t in [_short_term(_active_term), *_get_recents()]:
+        if t and t.lower() not in [x.lower() for x in _new_recents]:
+            _new_recents.append(t)
+    _new_recents = _new_recents[:_RECENTS_MAX]
+    _LINK_R = _encode_r(_new_recents)
+    if st.query_params.get("r") != "|".join(_new_recents):
+        st.query_params["r"] = "|".join(_new_recents)
+
+if drill_q:
+    # A card/chip click is a fresh free-text search on that term (active + sold, no
+    # number/autograph filter).
+    _run_and_render(drill_q, None, AutographType.ANY, True, True, quick=True)
+elif st.session_state.get("form_search"):
+    fs = st.session_state["form_search"]
+    _run_and_render(fs["name"], fs["number"], fs["autograph"], fs["active"], fs["sold"], quick=False)
 else:
     st.info("Enter a player name and press **Search** to see listings.")
