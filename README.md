@@ -47,7 +47,11 @@ working default; override only when a host changes or you need a proxy.
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `CARD_EBAY_BASE_URL` | `https://www.ebay.com` | eBay public-search base URL |
+| `CARD_EBAY_BASE_URL` | `https://www.ebay.com` | eBay public-search base URL (scraper) |
+| `CARD_EBAY_CLIENT_ID` | _(unset)_ | eBay Browse API "App ID" / Client ID — enables the official API for **active** listings |
+| `CARD_EBAY_CLIENT_SECRET` | _(unset)_ | eBay Browse API "Cert ID" / Client Secret |
+| `CARD_EBAY_API_BASE` | `https://api.ebay.com` | eBay API host (`https://api.sandbox.ebay.com` for sandbox keys) |
+| `CARD_EBAY_MARKETPLACE_ID` | `EBAY_US` | eBay marketplace for the Browse API |
 | `CARD_CARDHOBBY_BASE_URL` | `https://www.cardhobby.com` | cardhobby SPA host (used to build item deep-links) |
 | `CARD_HTTP_TIMEOUT` | `15.0` | Per-request timeout (seconds) |
 | `CARD_MAX_RESULTS_PER_PROVIDER` | `60` | Cap on listings kept per provider per search |
@@ -55,6 +59,19 @@ working default; override only when a host changes or you need a proxy.
 | `CARD_PLAYER_DATASET_PATH` | _(unset → bundled)_ | Path to a larger player-name file to scale autocomplete |
 | `CARD_AUTOCOMPLETE_LIMIT` | `20` | Max typeahead suggestions per keystroke |
 | `CARD_LOG_LEVEL` | `INFO` | `DEBUG` => human-readable structlog console output; else JSON |
+
+**Locally:** put these in `.env` (gitignored — never committed).
+**On Streamlit Community Cloud:** put them in the app's **Settings → Secrets** (encrypted,
+not in the repo) as TOML, e.g.:
+
+```toml
+CARD_EBAY_CLIENT_ID = "your-prod-app-id"
+CARD_EBAY_CLIENT_SECRET = "your-prod-cert-id"
+# CARD_HTTP_PROXY = "http://user:pass@host:port"
+```
+
+`app.py` bridges any `CARD_*` secret into `os.environ` before config loads, so Cloud
+secrets are read exactly like a local `.env` — no code or `.env` file committed with keys.
 
 ---
 
@@ -127,20 +144,38 @@ cardhobby.com is a Vue SPA; its search is served by a JSON gateway at
   cardhobby result set may include cards unrelated to the exact query — this is a
   marketplace-side relevance behavior, not a parsing bug.
 
-### eBay (`whatcard/providers/ebay.py`)
+### eBay (`whatcard/providers/ebay.py`, `_ebay_api.py`)
 
-eBay search pages are **server-rendered HTML** (no JS needed). We fetch `/sch/i.html` and
-parse with selectolax, resilient across eBay's two layouts (`.s-card__*` modern,
-`.s-item__*` legacy), with sold-date extraction via a `Sold Mon D, YYYY` regex. Confirmed
-URL params: `_nkw`, `LH_Sold=1&LH_Complete=1` (sold), `LH_BIN=1` (active/BIN).
+eBay has **two data paths**:
 
-- **eBay blocks datacenter IPs.** A plain request from a cloud/datacenter host (including
-  **Streamlit Community Cloud**) returns **HTTP 403** — this is IP-reputation blocking, not
-  a JS challenge, and a better User-Agent does not fix it. From such a host eBay returns
-  `[]` and the UI shows a clean "eBay returned no listings — set a proxy" note. From a
-  **residential IP**, or via a residential proxy in `CARD_HTTP_PROXY`, eBay returns real
-  HTML and listings parse normally. The parser itself is fully verified against saved
-  fixtures (`tests/fixtures/ebay_*.html`).
+**1. Browse API (official — recommended, for active listings).** Set a **production**
+keyset from [developer.ebay.com](https://developer.ebay.com) via `CARD_EBAY_CLIENT_ID`
+(App ID) and `CARD_EBAY_CLIENT_SECRET` (Cert ID). `whatcard/providers/_ebay_api.py` then
+mints an OAuth **client-credentials** application token (cached ~2 h) and calls
+`buy/browse/v1/item_summary/search`. This works **from datacenter IPs** (Streamlit Cloud
+included) — no proxy needed. eBay auctions map to "Current Bid", fixed-price to "Price Buy
+Now" (reusing the same status logic as cardhobby).
+
+- **Sold comps are not available via the Browse API** (the old Finding API is retired;
+  Marketplace Insights is access-restricted), so **sold listings always use the scraper
+  below** — which still needs a residential IP / proxy on a blocked host.
+- To get a keyset: create an eBay Developer account → **Application Keys** → copy the
+  **Production** App ID + Cert ID. No user login/consent is needed for public search.
+- Quick check once you have keys: `poetry run python scripts/ebay_api_check.py "lionel messi"`.
+
+**2. HTML scraper (fallback / no keyset / sold).** eBay search pages are server-rendered
+HTML; we fetch `/sch/i.html` and parse with selectolax, resilient across eBay's two
+layouts (`.s-card__*` modern, `.s-item__*` legacy), with sold-date via a `Sold Mon D, YYYY`
+regex. Params: `_nkw`, `LH_Sold=1&LH_Complete=1` (sold), `LH_BIN=1` (active/BIN).
+
+- **The scraper is blocked from datacenter IPs** — a plain request from a cloud host
+  returns **HTTP 403** (IP-reputation, not a JS challenge; a better User-Agent doesn't fix
+  it). From a **residential IP**, or via a residential proxy in `CARD_HTTP_PROXY`, it
+  returns real HTML and parses normally. The parser is verified against saved fixtures
+  (`tests/fixtures/ebay_*.html`); the Browse API parser against `ebay_browse_active.json`.
+
+**So:** with a Browse API keyset you get **active** listings anywhere; **sold** still needs
+a residential IP/proxy. Without a keyset, both need a residential IP/proxy.
 
 ### Datacenter-IP / proxy caveat (both providers)
 

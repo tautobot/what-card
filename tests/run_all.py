@@ -16,6 +16,7 @@ TESTS = [
     "test_players.py",
     "test_cardhobby_provider.py",
     "test_ebay_provider.py",
+    "test_ebay_api.py",
     "test_search.py",
 ]
 

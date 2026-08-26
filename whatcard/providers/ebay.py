@@ -1,7 +1,17 @@
-"""eBay (ebay.com) provider — public search pages, no API key.
+"""eBay (ebay.com) provider — official Browse API for active listings, HTML scraper otherwise.
 
-eBay search results are **server-rendered HTML** (no JS needed to see listings), so we
-fetch the public ``/sch/i.html`` search page with httpx and parse it with selectolax.
+Two data paths:
+
+* **Active listings** — if a Browse API keyset is configured (``CARD_EBAY_CLIENT_ID`` /
+  ``CARD_EBAY_CLIENT_SECRET``), they come from the official Browse API
+  (:mod:`whatcard.providers._ebay_api`), which works from datacenter IPs. Without a
+  keyset (or if the API errors) they fall back to the HTML scraper below.
+* **Sold listings** — always scraped: sold/completed comps aren't offered by the Browse
+  API (Finding API retired; Marketplace Insights is access-restricted).
+
+eBay search results are **server-rendered HTML** (no JS needed to see listings), so the
+scraper fetches the public ``/sch/i.html`` search page with httpx and parses it with
+selectolax.
 
 Two important realities (verified 2026-08, see README "Provider notes"):
 
@@ -34,6 +44,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from whatcard.enums import ListingStatus, Marketplace
 from whatcard.models import CardListing, CardQuery
+from whatcard.providers import _ebay_api
 from whatcard.providers.base import BaseProvider
 
 logger = structlog.get_logger()
@@ -103,6 +114,12 @@ class EbayProvider(BaseProvider):
         self.client = client
         self.settings = settings
         self.base_url = settings.ebay_base_url.rstrip("/")
+        # When a Browse API keyset is configured, active listings come from the official
+        # API (below); otherwise they're scraped like sold listings.
+        self.api_enabled = bool(
+            getattr(settings, "ebay_client_id", None)
+            and getattr(settings, "ebay_client_secret", None)
+        )
         self.headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -154,10 +171,30 @@ class EbayProvider(BaseProvider):
         results: list[CardListing] = []
         keyword = query.keyword()
         if query.include_active:
-            results.extend(await self._search_status(keyword, ListingStatus.ACTIVE))
+            results.extend(await self._search_active(keyword))
         if query.include_sold:
+            # Sold comps aren't available via the Browse API — always scraped.
             results.extend(await self._search_status(keyword, ListingStatus.SOLD))
         return results[: self.settings.max_results_per_provider]
+
+    async def _search_active(self, keyword: str) -> list[CardListing]:
+        """Active listings: the official Browse API when a keyset is configured (falling
+        back to the HTML scraper on API error), otherwise the scraper. Never raises."""
+        if self.api_enabled:
+            api = await _ebay_api.search_active(
+                self.client,
+                api_base=self.settings.ebay_api_base.rstrip("/"),
+                marketplace_id=self.settings.ebay_marketplace_id,
+                client_id=self.settings.ebay_client_id,
+                client_secret=self.settings.ebay_client_secret,
+                keyword=keyword,
+                limit=self.settings.max_results_per_provider,
+                timeout=self.settings.http_timeout,
+            )
+            if api is not None:
+                return api  # [] = API succeeded but matched nothing; a list = results
+            logger.warning("ebay_api_unavailable_fallback_scraper", keyword=keyword)
+        return await self._search_status(keyword, ListingStatus.ACTIVE)
 
     async def _search_status(self, keyword: str, status: str) -> list[CardListing]:
         """Fetch + parse one eBay result page for a status. Never raises.

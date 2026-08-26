@@ -43,6 +43,18 @@ class Settings(BaseSettings):
     # params appended at request time (LH_Sold / LH_Complete / LH_BIN), not here.
     ebay_base_url: str = "https://www.ebay.com"
 
+    # ── eBay Browse API (optional — official route for ACTIVE listings) ───────
+    # Provide a PRODUCTION keyset from developer.ebay.com and eBay active listings
+    # come from the Browse API (OAuth client-credentials) instead of the HTML scraper
+    # (which datacenter IPs get 403'd from). SOLD comps are NOT available via this API
+    # (Finding API retired; Marketplace Insights is access-restricted), so sold still
+    # uses the scraper. Leave either empty => scraper-only, unchanged behaviour.
+    ebay_client_id: str | None = None       # eBay "App ID" / OAuth Client ID
+    ebay_client_secret: str | None = None   # eBay "Cert ID" / OAuth Client Secret
+    # API host + marketplace. Sandbox host: https://api.sandbox.ebay.com.
+    ebay_api_base: str = "https://api.ebay.com"
+    ebay_marketplace_id: str = "EBAY_US"
+
     # ── cardhobby provider ───────────────────────────────────────────────────
     cardhobby_base_url: str = "https://www.cardhobby.com"
 

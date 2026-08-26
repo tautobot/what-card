@@ -1,0 +1,42 @@
+{
+  "href": "https://api.ebay.com/buy/browse/v1/item_summary/search?q=lionel+messi+card&limit=60",
+  "total": 3,
+  "limit": 60,
+  "offset": 0,
+  "itemSummaries": [
+    {
+      "itemId": "v1|3560012345678|0",
+      "title": "2022-23 Topps UEFA Champions League Lionel Messi #1 PSG",
+      "image": { "imageUrl": "https://i.ebayimg.com/images/g/fixedAAA/s-l500.jpg" },
+      "price": { "value": "12.99", "currency": "USD" },
+      "itemWebUrl": "https://www.ebay.com/itm/3560012345678",
+      "seller": { "username": "cardvault", "feedbackPercentage": "99.8" },
+      "condition": "Ungraded",
+      "buyingOptions": ["FIXED_PRICE"],
+      "itemLocation": { "country": "US" }
+    },
+    {
+      "itemId": "v1|3560098765432|0",
+      "title": "2021-22 Topps Chrome Lionel Messi On-Card Auto /99 Barcelona",
+      "image": { "imageUrl": "https://i.ebayimg.com/images/g/auctBBB/s-l500.jpg" },
+      "price": { "value": "9.99", "currency": "USD" },
+      "currentBidPrice": { "value": "185.50", "currency": "USD" },
+      "bidCount": 17,
+      "itemWebUrl": "https://www.ebay.com/itm/3560098765432",
+      "seller": { "username": "psa_deals", "feedbackPercentage": "100.0" },
+      "condition": "Graded",
+      "buyingOptions": ["AUCTION"],
+      "itemLocation": { "country": "US" }
+    },
+    {
+      "itemId": "v1|3560055555555|0",
+      "title": "2024 Panini Prizm World Cup Lionel Messi Silver Argentina",
+      "thumbnailImages": [ { "imageUrl": "https://i.ebayimg.com/thumbs/g/thumbCCC/s-l225.jpg" } ],
+      "price": { "value": "45.00", "currency": "USD" },
+      "itemWebUrl": "https://www.ebay.com/itm/3560055555555",
+      "condition": "Ungraded",
+      "buyingOptions": ["FIXED_PRICE", "BEST_OFFER"],
+      "itemLocation": { "country": "GB" }
+    }
+  ]
+}

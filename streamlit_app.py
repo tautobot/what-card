@@ -11,6 +11,7 @@ identical to ``streamlit_app.py`` (the Streamlit Community Cloud entry point).
 """
 
 import html as _html
+import os
 import re
 from datetime import datetime
 from urllib.parse import quote
@@ -25,6 +26,18 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+# On Streamlit Community Cloud, secrets live in the app's Settings → Secrets (encrypted,
+# never committed). Bridge any CARD_* secret into os.environ BEFORE importing config so
+# pydantic-settings reads them exactly like a local .env — this is how eBay API keys
+# (CARD_EBAY_CLIENT_ID / _SECRET) and CARD_HTTP_PROXY reach the app in the cloud. No-op
+# locally when no secrets file is present.
+try:
+    for _k, _v in st.secrets.items():
+        if isinstance(_v, str) and _k.startswith("CARD_") and _k not in os.environ:
+            os.environ[_k] = _v
+except Exception:  # no secrets.toml / not on Cloud — fine, .env handles local runs
+    pass
 
 from whatcard.config import settings  # noqa: E402
 from whatcard.enums import AutographType, ListingStatus, Marketplace  # noqa: E402
