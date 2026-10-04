@@ -69,6 +69,28 @@ Every cross-agent handoff includes: what changed (files), how to test (commands,
 test data (seed script path + summary), quality-gate results, and the specific verdict requested.
 See pyrx-fullstack-dev's handoff templates.
 
+## Deliverables Contract
+
+Every dispatched agent ends its work with a `## Deliverables` report (shared
+7-section core + its role block). Canonical structure, field rules, closed
+vocabularies, and length limits: **`~/.claude/DELIVERABLES.md`**. The enforcement
+block is appended to every `pyrx-*` agent file.
+
+- **A handoff is NOT complete until the receiving agent's `## Deliverables` report
+  is received.** Dispatchers route on it — Verdict, Artifacts, Coverage, Next hop
+  sit in fixed places regardless of who wrote it.
+- **Closed vocabularies** (no synonyms): Verdict ∈ {`DONE`, `PARTIAL`, `BLOCKED`,
+  `FAILED`, `OUT_OF_BUDGET`}; evidence label ∈ {`[VERIFIED:run]`,
+  `[VERIFIED:code]`, `[SPEC]`, `[UNVERIFIED]`}. `DONE` requires every Change `done`
+  AND every DoD-required Verification row `pass [VERIFIED:run]`.
+- **A dispatched agent that returns NO report** (died mid-task / hit its budget) is
+  treated as `OUT_OF_BUDGET`: the dispatcher re-dispatches a NARROWER finish-only
+  task — it never trusts un-reported partial work.
+- **pyrx-em spot-check:** before accepting a `DONE` from a dispatched agent, re-run
+  ≥1 of its `[VERIFIED:run]` evidence items and re-label in its own report.
+
+---
+
 ## Refusal / Escalation Rules
 
 - QA owns the Definition of Done; nothing is "done" until QA says APPROVED.
